@@ -337,7 +337,7 @@ class KtorMessageService(
         dto: MessageDto,
         payload: ByteArray,
         userId: Uuid,
-        internalId: Uuid = Uuid.fromLongs(0, 0)
+        internalId: Uuid = Uuid.random()
     ): Message? {
         val masterKey = masterKeys?.key ?: return null
         val contentType = ContentType.fromFullType(dto.format)

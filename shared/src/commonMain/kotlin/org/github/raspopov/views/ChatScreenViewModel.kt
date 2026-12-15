@@ -157,6 +157,8 @@ class ChatScreenViewModel(
     private fun loadMessagesAroundSpecificOrFirst(internalMessageId: Uuid? = null): List<Message> {
         // Обновляем список сообщений, сохраняя порядок
         val currentMessages = _messages.value.toMutableList()
+        if (settingsViewModel.mainAccount.value == null)
+            return listOf()
         val initialMessages = messageCache.getMessageBetween(
             settingsViewModel.mainAccount.value!!.id,
             currentChat.value!!.userId,
