@@ -55,8 +55,11 @@ fun App(
     var haveAccounts = remember { settingsViewModel.isHaveAccounts() }
     val mainAccount by settingsViewModel.mainAccount.collectAsState()
 
+    val chatScreenViewModel = koinViewModel<ChatScreenViewModel>()
+
     val chatListViewModel = koinViewModel<ChatListViewModel>()
-    val startChat = if (chatId != null) chatListViewModel.get(chatId) else null
+//    val startChat = if (chatId != null) chatListViewModel.get(chatId) else null
+    val startChat = null
 
     val nextScreen =
         if (!haveAccounts && mainAccount == null) AccountScreenRoute
@@ -135,7 +138,6 @@ fun App(
                     )
                 }
                 entry<ChatScreenRoute> { key ->
-                    val chatScreenViewModel = koinViewModel<ChatScreenViewModel>()
                     val openedChat = key.chat
                     chatScreenViewModel.openChat(openedChat)
 

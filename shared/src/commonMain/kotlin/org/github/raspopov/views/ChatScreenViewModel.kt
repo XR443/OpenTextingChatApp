@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import io.ktor.utils.io.charsets.Charsets
 import io.ktor.utils.io.core.toByteArray
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,17 +65,31 @@ class ChatScreenViewModel(
     private var isLoadingTriggered = false
     private var lastTriggerId: Uuid? = null
 
+    private var chatJob: Job? = null
+
     data class LoadingState(
         val totalMessages: Int = 0,
         val isLoadingAround: Boolean = false
     )
 
     fun openChat(chat: Chat) {
+        if (currentChat.value?.userId != chat.userId) {
+            centerMessage = null
+            centerMessageIndex = 0
+            payloadCache.clear()
+            _messages.update { emptyList() }
+            _triggerMessages.update { emptySet() }
+            _repliedMessage.update { null }
+            isLoadingTriggered = false
+            lastTriggerId = null
+        }
+
         currentChat.update { chat }
 
         loadMessagesFromCache()
 
-        viewModelScope.launch {
+        chatJob?.cancel()
+        chatJob = viewModelScope.launch {
             _loadingState.update { it.copy(isLoadingAround = true) }
             // Загружаем начальную порцию вокруг текущего времени
             messageService.getMessagesAroundFirstUnread(
@@ -158,16 +173,24 @@ class ChatScreenViewModel(
 
     fun closeChat() {
         currentChat.update { null }
+        centerMessage = null
+        centerMessageIndex = 0
+        payloadCache.clear()
         _messages.update { listOf() }
+        _triggerMessages.update { setOf() }
+
+        chatJob?.cancel()
+        chatJob = null
     }
 
     fun loadNewMessages(from: Uuid) {
-        if (currentChat.value?.userId == from)
+        val peerId = currentChat.value?.userId
+        if (peerId == from)
             viewModelScope.launch {
                 _loadingState.update { it.copy(isLoadingAround = true) }
                 // Загружаем начальную порцию вокруг текущего времени
                 messageService.getMessagesAroundFirstUnread(
-                    userId = currentChat.value!!.userId,
+                    userId = peerId,
                     limit = settingsViewModel.appSettings.value.pageSize
                 )
                     .onCompletion {
@@ -251,6 +274,7 @@ class ChatScreenViewModel(
         contentType: ContentType,
         onSent: () -> Unit
     ) {
+        markAllIncomingAsRead()
         // ... та же логика, что в addMessage, но payload = bytes, contentType = contentType
         // статус SENDING -> CONFIRMED после ответа сервера
         viewModelScope.launch {
@@ -283,31 +307,55 @@ class ChatScreenViewModel(
         }
     }
 
-    fun markMessageAsRead(internalId: Uuid) {
+    /**
+     * Батч-отметка всех входящих непрочитанных сообщений как прочитанных.
+     * Вызывается:
+     *  - при отправке любого сообщения ("ответил = прочитал"),
+     *  - по жесту pull-to-mark-read,
+     *  - по long-press на FAB (desktop fallback).
+     */
+    fun markAllIncomingAsRead() {
+        val myId = settingsViewModel.mainAccount.value?.id ?: return
+        val unreadIds = _messages.value
+            .filter { !it.isRead && it.author != myId }  // подставьте ваше поле автора
+            .map { it.internalId }
+        if (unreadIds.isEmpty()) return
+
         viewModelScope.launch {
-            messageService.markMessageAsRead(internalId).collect { readMessages ->
-                val messagesMap = readMessages.associateBy { it.internalId }
-                if (messagesMap.isNotEmpty())
-                    _messages.update { messages ->
-                        messages.map {
-                            if (it.internalId in messagesMap)
-                                return@map messagesMap[it.internalId]!!
-                            else
-                                return@map it
+            // Если сервис умеет батч — используйте его; иначе цикл.
+            // Здесь предполагаем, что markMessageAsRead возвращает поток обновлённых сообщений.
+            unreadIds.forEach { id ->
+                messageService.markMessageAsRead(id).collect { readMessages ->
+                    val messagesMap = readMessages.associateBy { it.internalId }
+                    if (messagesMap.isNotEmpty()) {
+                        _messages.update { messages ->
+                            messages.map { m ->
+                                messagesMap[m.internalId] ?: m
+                            }
                         }
                     }
+                }
             }
         }
     }
 
     private fun loadMessagesAroundSpecificOrFirst(internalMessageId: Uuid? = null): List<Message> {
         // Обновляем список сообщений, сохраняя порядок
-        val currentMessages = _messages.value.toMutableList()
         if (settingsViewModel.mainAccount.value == null)
             return listOf()
+        val myId = settingsViewModel.mainAccount.value!!.id
+        val peerId = currentChat.value?.userId ?: return listOf()
+
+        // Оставляем только сообщения, относящиеся к текущему чату
+        val currentMessages = _messages.value
+            .filter {
+                (it.recipient == peerId && it.author == myId) ||
+                        (it.author == peerId && it.recipient == myId)
+            }
+            .toMutableList()
         val initialMessages = messageCache.getMessageBetween(
             settingsViewModel.mainAccount.value!!.id,
-            currentChat.value!!.userId,
+            peerId,
             internalMessageId,
             settingsViewModel.appSettings.value.pageSize
         )
@@ -330,7 +378,11 @@ class ChatScreenViewModel(
         newMessages: List<Message>
     ): List<Message> {
         val existingIds = currentMessages.map { it.internalId }.toSet()
-        val uniqueMessages = newMessages.filter { it.internalId !in existingIds }
+        val uniqueMessages = newMessages.filter {
+            it.internalId !in existingIds
+                    && ((it.recipient == currentChat.value?.userId && it.author == settingsViewModel.mainAccount.value?.id)
+                    || (it.author == currentChat.value?.userId && it.recipient == settingsViewModel.mainAccount.value?.id))
+        }
 
         if (uniqueMessages.isNotEmpty()) {
             //todo sort

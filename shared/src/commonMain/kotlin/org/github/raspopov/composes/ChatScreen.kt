@@ -21,8 +21,8 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -108,7 +108,7 @@ fun ChatScreen(
     onBack: () -> Unit = {},
     initialSharedItems: List<SharedItem>? = null,
 ) {
-    val listState = rememberLazyListState()
+    val listState = remember(chat.userId) { LazyListState() }
     val settingsViewModel = koinViewModel<SettingsViewModel>()
 
     val chatScreenViewModel = koinViewModel<ChatScreenViewModel>()
@@ -117,7 +117,7 @@ fun ChatScreen(
 
     // === SHARED ITEMS: отправка при первом входе ===
     // Отправляем ровно один раз на этот экземпляр ChatScreen/чат.
-    var sharedSent by rememberSaveable(chat) { mutableStateOf(false) }
+    var sharedSent by rememberSaveable(chat.userId) { mutableStateOf(false) }
     LaunchedEffect(chat.userId) {
         if (!sharedSent && !initialSharedItems.isNullOrEmpty()) {
             sharedSent = true
@@ -130,12 +130,12 @@ fun ChatScreen(
 
     // Состояние для последнего прочитанного сообщения
     //    var lastReadMessageId by remember { mutableStateOf<Uuid?>(null) }
-    var lastReadMessageId by rememberSaveable { mutableStateOf<Uuid?>(null) }
+    var lastReadMessageId by rememberSaveable(chat.userId) { mutableStateOf<Uuid?>(null) }
 
     // Лямбда для уведомления сервера
-    val onMessageRead = remember(chatScreenViewModel) {
-        { messageId: Uuid -> chatScreenViewModel.markMessageAsRead(messageId) }
-    }
+//    val onMessageRead = remember(chatScreenViewModel) {
+//        { messageId: Uuid -> chatScreenViewModel.markMessageAsRead(messageId) }
+//    }
 
     var scrolled by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
@@ -306,7 +306,7 @@ fun ChatScreen(
                 val currentMessage = messages.firstOrNull { it.internalId == message.internalId }
                 if (currentMessage != null && !currentMessage.isRead) {
                     lastReadMessageId = message.internalId
-                    onMessageRead(message.internalId)
+//                    onMessageRead(message.internalId)
                 }
             }
         }
