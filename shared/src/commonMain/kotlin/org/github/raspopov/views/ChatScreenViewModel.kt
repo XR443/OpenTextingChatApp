@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import org.github.raspopov.domain.Chat
 import org.github.raspopov.domain.ContentType
 import org.github.raspopov.domain.Message
+import org.github.raspopov.domain.Status
 import org.github.raspopov.dto.SharedItem
 import org.github.raspopov.services.MessageCache
 import org.github.raspopov.services.MessageService
@@ -64,6 +65,14 @@ class ChatScreenViewModel(
     // Флаг для предотвращения множественных загрузок
     private var isLoadingTriggered = false
     private var lastTriggerId: Uuid? = null
+
+    // Одноразовое событие для UI: "сообщения помечены прочитанными"
+    private val _markedReadEvent = MutableStateFlow(false)
+    val markedReadEvent: StateFlow<Boolean> = _markedReadEvent.asStateFlow()
+
+    fun consumeMarkedReadEvent() {
+        _markedReadEvent.update { false }
+    }
 
     private var chatJob: Job? = null
 
@@ -280,11 +289,12 @@ class ChatScreenViewModel(
         viewModelScope.launch {
             val currentChatForMessage: Chat? = currentChat.value
             if (currentChatForMessage != null) {
+                val replyMessage = _repliedMessage.value
                 messageService.create(
                     payload,
                     currentChatForMessage.userId,
                     contentType = contentType,
-                    _repliedMessage.value
+                    replyMessage
                 )
                     .onCompletion {
                         replyTo(null)
@@ -303,39 +313,64 @@ class ChatScreenViewModel(
                         // Обновляем триггерные сообщения
 //                        updateTriggerMessages()
                     }
+                _repliedMessage.update { null }
             }
         }
     }
 
     /**
-     * Батч-отметка всех входящих непрочитанных сообщений как прочитанных.
+     * Помечает все входящие непрочитанные сообщения как прочитанные.
+     *
+     * Серверная логика: markMessageAsRead(lastUnreadId) помечает прочитанными
+     * ВСЕ сообщения чата до lastUnreadId включительно. Поэтому достаточно
+     * одного вызова — для самого нового непрочитанного входящего.
+     *
      * Вызывается:
      *  - при отправке любого сообщения ("ответил = прочитал"),
-     *  - по жесту pull-to-mark-read,
+     *  - по жесту hold-to-mark-read,
      *  - по long-press на FAB (desktop fallback).
      */
     fun markAllIncomingAsRead() {
         val myId = settingsViewModel.mainAccount.value?.id ?: return
-        val unreadIds = _messages.value
-            .filter { !it.isRead && it.author != myId }  // подставьте ваше поле автора
-            .map { it.internalId }
-        if (unreadIds.isEmpty()) return
+        val peerId = currentChat.value?.userId ?: return
+
+        // Берём только входящие непрочитанные в текущем чате
+        val unreadIncoming = _messages.value.asSequence()
+            .filter {
+                !it.isRead &&
+                        it.author == peerId &&
+                        it.recipient == myId
+            }
+            .maxByOrNull { it.created }
+
+        if (unreadIncoming == null) return
+
+        // Самое новое непрочитанное входящее — его и помечаем.
+        // Сервер пометит всё до него включительно.
+        val lastUnread = unreadIncoming
 
         viewModelScope.launch {
-            // Если сервис умеет батч — используйте его; иначе цикл.
-            // Здесь предполагаем, что markMessageAsRead возвращает поток обновлённых сообщений.
-            unreadIds.forEach { id ->
-                messageService.markMessageAsRead(id).collect { readMessages ->
-                    val messagesMap = readMessages.associateBy { it.internalId }
-                    if (messagesMap.isNotEmpty()) {
-                        _messages.update { messages ->
-                            messages.map { m ->
-                                messagesMap[m.internalId] ?: m
+            messageService.markMessageAsRead(lastUnread.internalId)
+                .collect { readMessages ->
+                    // Сервер вернул обновлённые сообщения — применяем их к списку
+                    val updatedById = readMessages.associateBy { it.internalId }
+
+                    _messages.update { messages ->
+                        messages.map { m ->
+                            updatedById[m.internalId] ?: m
+                        }.map { m ->
+                            // Локальная страховка: всё входящее с created <= lastUnread.created
+                            // считаем прочитанным (на случай, если сервер вернул не всё)
+                            if (!m.isRead && m.author == peerId && m.created <= lastUnread.created) {
+                                m.status = Status.READ
                             }
+                            m
                         }
                     }
+
+                    // Сигнал UI показать уведомление
+                    _markedReadEvent.update { true }
                 }
-            }
         }
     }
 

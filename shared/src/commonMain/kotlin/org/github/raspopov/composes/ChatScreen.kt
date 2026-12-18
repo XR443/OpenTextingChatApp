@@ -28,7 +28,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
@@ -40,7 +39,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults.topAppBarColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -243,9 +241,23 @@ fun ChatScreen(
     var holdProgress by remember { mutableFloatStateOf(0f) }
     var showHoldPopup by remember { mutableStateOf(false) }
     var holdCompletedInGesture by remember { mutableStateOf(false) }
-    val holdDurationMs = 2000L
+    val holdDurationMs = 1250L // 2000L
     var isPointerDown by remember { mutableStateOf(false) }
     var isInOverscroll by remember { mutableStateOf(false) }
+
+    // Уведомление "Сообщения помечены прочитанными"
+    val markedReadEvent by chatScreenViewModel.markedReadEvent.collectAsState()
+    var showMarkedReadNotice by remember { mutableStateOf(false) }
+
+    LaunchedEffect(markedReadEvent) {
+        if (markedReadEvent) {
+            showMarkedReadNotice = true
+            chatScreenViewModel.consumeMarkedReadEvent()
+            delay(3000)
+            showMarkedReadNotice = false
+        }
+    }
+
     // nestedScroll: ловим overscroll.
     // reverseLayout = true, поэтому:
     //   available.y < 0  — палец тянет ВВЕРХ => скролл к index 0 => "дальше вниз" за край
@@ -286,7 +298,7 @@ fun ChatScreen(
             }
             holdProgress = 0f
             holdCompletedInGesture = true
-            showHoldPopup = true
+            chatScreenViewModel.markAllIncomingAsRead()
         } else {
             // Условия не выполнены — сбрасываем прогресс
             holdProgress = 0f
@@ -490,22 +502,40 @@ fun ChatScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Удерживайте… ${(holdProgress * 100).toInt()}%",
+                        text = "Удерживайте, чтобы отметить прочитанными…",
                         color = DarkColorScheme.onSurface,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
             }
 
-            if (showHoldPopup) {
-                AlertDialog(
-                    onDismissRequest = { showHoldPopup = false },
-                    title = { Text("Удержание сработало") },
-                    text = { Text("Вы удерживали список внизу 2 секунды.") },
-                    confirmButton = {
-                        TextButton(onClick = { showHoldPopup = false }) { Text("OK") }
+            if (showMarkedReadNotice) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 120.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = DarkColorScheme.surfaceVariant,
+                    tonalElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.MailRead,
+                            contentDescription = null,
+                            tint = DarkColorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Сообщения помечены прочитанными",
+                            color = DarkColorScheme.onSurface,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
                     }
-                )
+                }
             }
         }
     }
