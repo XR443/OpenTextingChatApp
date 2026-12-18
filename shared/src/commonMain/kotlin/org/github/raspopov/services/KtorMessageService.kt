@@ -10,13 +10,17 @@ import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.http.ContentType.Application
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.utils.io.charsets.Charsets
 import io.ktor.utils.io.core.toByteArray
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
@@ -64,13 +68,21 @@ class KtorMessageService(
         isLenient = true
     }
 
+    private val sendScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     override suspend fun sendUnsent() {
-        var messages: List<Message> = messageCache.getUnsent(mainAccount.id)
-        while (messages.isNotEmpty()) {
-            for (messageToSend in messages) {
+        val messages = messageCache.getUnsent(mainAccount.id)
+        if (messages.isEmpty()) return
+
+        for (messageToSend in messages) {
+            try {
                 send(messageToSend)
+            } catch (e: Exception) {
+                println("Failed to send message ${messageToSend.id}: ${e.message}")
+                // не прерываем пачку — остальные могут отправиться
+                // но и не зацикливаемся: следующая итерация watcher'а
+                // повторит попытку через delay
             }
-            messages = messageCache.getUnsent(mainAccount.id)
         }
     }
 
@@ -78,6 +90,14 @@ class KtorMessageService(
         val url = "$baseUrl/messages/to/${message.recipient}"
 
         val contentType = message.contentType
+
+        if (message.payload == null)
+            message.payload = messageCache.loadPayload(message.internalId)
+
+        if (message.payload == null) {
+            message.status = Status.UNKNOWN
+            messageCache.update(message)
+        }
 
         val tokenVal = token() ?: return message
         try {
@@ -134,7 +154,6 @@ class KtorMessageService(
         to: Uuid,
         replyMessage: Message?
     ): Flow<Message?> = flow {
-        val url = "$baseUrl/messages/to/$to"
 
         val trimmedText = text.trim()
 
@@ -143,10 +162,38 @@ class KtorMessageService(
             return@flow
         }
 
-        sendUnsent()
-
         val bytesOfText = trimmedText.toByteArray(Charsets.UTF_8)
-        val contentType = ContentType.textEncrypted(extraParams = Extra.reply(replyMessage))
+
+        emit(createSubFunction(bytesOfText, to, ContentType.textEncrypted(), replyMessage))
+
+    }.flowOn(Dispatchers.Main)
+
+    override suspend fun create(
+        bytes: ByteArray,
+        to: Uuid,
+        contentType: ContentType,
+        replyMessage: Message?
+    ): Flow<Message?> = flow {
+
+        emit(createSubFunction(bytes, to, contentType, replyMessage))
+
+    }.flowOn(Dispatchers.Main)
+
+    private suspend fun createSubFunction(
+        bytes: ByteArray,
+        to: Uuid,
+        contentType: ContentType,
+        replyMessage: Message?
+    ): Message? {
+        val url = "$baseUrl/messages/to/$to"
+
+//        sendUnsent()
+
+        if (bytes.isEmpty()) {
+            return null
+        }
+
+        contentType.extraParams.putAll(Extra.reply(replyMessage))
 
         val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
         val message = Message(
@@ -154,7 +201,7 @@ class KtorMessageService(
             internalId = Uuid.random(),
             author = mainAccount.id,
             recipient = to,
-            payload = bytesOfText,
+            payload = bytes,
             contentType = contentType,
             status = Status.SENDING,
             created = now,
@@ -163,11 +210,14 @@ class KtorMessageService(
         ).apply { replied = replyMessage }
         messageCache.update(message)
 
-        val sent = send(message)
+        sendScope.launch { send(message) }
+//        val sent = send(message)
+//
+//        sent.replied = replyMessage
 
-        sent.replied = replyMessage
-        emit(sent)
-    }.flowOn(Dispatchers.Main)
+//        return sent
+        return message
+    }
 
     private suspend fun getMessagesOfUserAndMy(id: Uuid, query: MessageQuery): List<Message> {
         return messageCache.getMessageBetween(
@@ -196,29 +246,31 @@ class KtorMessageService(
             setBody(limit)
         }
 
-        val messages = response.body<List<MessageDto>>()
+        if (response.status == HttpStatusCode.OK) {
+            val messages = response.body<List<MessageDto>>()
 
-        if (messages.isNotEmpty()) {
-            val dataUrl = "$baseUrl/messages/data/stream"
-            val dataStream = client.post(dataUrl) {
-                header(HttpHeaders.Authorization, "Bearer $tokenVal")
-                contentType(Application.Json)
-                accept(Application.OctetStream)
-                setBody(MessagesDataDto(messages.map { it.id }))
-            }
-
-            val bytes = dataStream.bodyAsBytes()
-            if (bytes.isNotEmpty()) {
-                val parsed = parseMessages(bytes)
-
-                val domainMessages: List<Message> = messages.mapNotNull { m ->
-                    mapToDomain(
-                        m,
-                        parsed[m.id]!!.content,
-                        userId
-                    )
+            if (messages.isNotEmpty()) {
+                val dataUrl = "$baseUrl/messages/data/stream"
+                val dataStream = client.post(dataUrl) {
+                    header(HttpHeaders.Authorization, "Bearer $tokenVal")
+                    contentType(Application.Json)
+                    accept(Application.OctetStream)
+                    setBody(MessagesDataDto(messages.map { it.id }))
                 }
-                messageCache.update(domainMessages)
+
+                val bytes = dataStream.bodyAsBytes()
+                if (bytes.isNotEmpty()) {
+                    val parsed = parseMessages(bytes)
+
+                    val domainMessages: List<Message> = messages.mapNotNull { m ->
+                        mapToDomain(
+                            m,
+                            parsed[m.id]!!.content,
+                            userId
+                        )
+                    }
+                    messageCache.update(domainMessages)
+                }
             }
         }
         return messageCache.getMessageBetween(
@@ -310,12 +362,12 @@ class KtorMessageService(
         internalMessage: Message?,
         limit: Long
     ): Flow<List<Message>> = flow {
-//        val cachedMessages = messageCache.getMessageBetween(
-//            mainAccount.id, userId,
-//            internalMessage?.internalId,
-//            limit
-//        )
-//        emit(cachedMessages)
+        val cachedMessages = messageCache.getMessageBetween(
+            mainAccount.id, userId,
+            internalMessage?.internalId,
+            limit
+        )
+        emit(cachedMessages)
         val messages = findMessagesWithUser(
             userId,
             MessageQuery(messageId = internalMessage?.id, delta = 50)

@@ -17,6 +17,12 @@ UPDATE accounts
 SET username=?, host=?, password=?, is_main=?, updated=?
 WHERE id=?;
 
+-- Обновление
+updateAccountWithKeys:
+UPDATE accounts
+SET username=?, host=?, password=?, privateKey=?, publicKey=?, is_main=?, updated=?
+WHERE id=?;
+
 -- Обновление main аккаунта
 updateMainAccount:
 UPDATE accounts

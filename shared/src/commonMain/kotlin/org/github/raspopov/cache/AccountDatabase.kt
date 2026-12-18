@@ -71,4 +71,18 @@ internal class AccountDatabase(
         crud.updateMainAccount(accountId.toString())
         return getAccounts()
     }
+
+    fun updateWithKeys(account: Account): List<Account> {
+        crud.updateAccountWithKeys(
+            account.username,
+            account.host,
+            account.password, // todo пароль уже должен быть закрыт
+            account.privateKey!!,
+            account.publicKey!!,
+            if (account.isMain) 1L else 0L,
+            Clock.System.now().toEpochMilliseconds(),
+            account.id.toString()
+        )
+        return getAccounts()
+    }
 }

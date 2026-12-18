@@ -196,11 +196,17 @@ fun AccountsScreen(
                     onAdd = { account, masterPassword ->
                         stopDoAndRun {
                             loadingViewModel.startLoading()
-                            masterPasswordViewModel.onMasterPasswordEntered(masterPassword, account)
-                            settingsViewModel.addAccount(account) {
-                                loadingViewModel.reset()
-                                showAddDialog = false
-                                onAddAccount(account)
+
+                            masterPasswordViewModel.onMasterPasswordEnteredScoped(
+                                masterPassword,
+                                account,
+                                { loadingViewModel.reset() }) {
+
+                                settingsViewModel.addAccount(account) {
+                                    loadingViewModel.reset()
+                                    showAddDialog = false
+                                    onAddAccount(account)
+                                }
                             }
                         }
                     }
@@ -356,7 +362,7 @@ fun AddAccountDialog(
     modifier: Modifier = Modifier
 ) {
     var name by remember { mutableStateOf(initialAccount?.username ?: "") }
-    var host by remember { mutableStateOf(initialAccount?.host ?: "http://192.168.31.10:8000") }
+    var host by remember { mutableStateOf(initialAccount?.host ?: "http://77.91.94.52:8000") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var masterPassword by remember { mutableStateOf("") }

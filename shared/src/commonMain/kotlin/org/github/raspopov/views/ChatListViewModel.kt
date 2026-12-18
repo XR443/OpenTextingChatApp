@@ -13,8 +13,6 @@ import org.github.raspopov.domain.Chat
 import org.github.raspopov.domain.Message
 import org.github.raspopov.services.ChatService
 import org.github.raspopov.services.MessageService
-import kotlin.collections.forEach
-import kotlin.time.Duration
 import kotlin.time.DurationUnit
 import kotlin.time.toDuration
 import kotlin.uuid.ExperimentalUuidApi
@@ -69,6 +67,10 @@ class ChatListViewModel(
 
     fun getLastMessage(chat: Chat): Message? {
         return _lastMessages[chat.userId]
+    }
+
+    fun get(id: Uuid): Chat? {
+        return chats.value.find { it.userId == id }
     }
 
 }

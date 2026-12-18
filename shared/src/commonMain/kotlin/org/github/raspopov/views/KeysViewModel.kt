@@ -17,7 +17,7 @@ import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
 @ExperimentalUuidApi
-class PublicKeysViewModel(
+class KeysViewModel(
     private val keysService: KeysService,
     private val accountService: AccountService,
     private val masterPasswordViewModel: MasterPasswordViewModel,

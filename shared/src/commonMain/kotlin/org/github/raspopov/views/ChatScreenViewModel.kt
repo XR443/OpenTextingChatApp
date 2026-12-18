@@ -2,6 +2,9 @@ package org.github.raspopov.views
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.ktor.utils.io.charsets.Charsets
+import io.ktor.utils.io.core.toByteArray
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -9,10 +12,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.github.raspopov.domain.Chat
+import org.github.raspopov.domain.ContentType
 import org.github.raspopov.domain.Message
+import org.github.raspopov.dto.SharedItem
 import org.github.raspopov.services.MessageCache
 import org.github.raspopov.services.MessageService
+import org.github.raspopov.services.platform.MediaFileStorage
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -43,6 +50,9 @@ class ChatScreenViewModel(
     private var centerMessage: Message? = null
     private var centerMessageIndex: Int = 0
 
+
+    // Кэш уже загруженных payload'ов (in-memory), чтобы не читать БД повторно
+    private val payloadCache = mutableMapOf<Uuid, ByteArray>()
 
     // Ограничения
     private val maxMessagesInMemory = 300
@@ -76,6 +86,63 @@ class ChatScreenViewModel(
                 }
                 .collect { }
         }
+    }
+
+    /**
+     * Отправляет элементы, полученные через "Поделиться".
+     * Каждый элемент уходит отдельным сообщением:
+     *  - SharedItem.Text -> текстовое сообщение
+     *  - SharedItem.File -> сообщение с ContentType по mimeType
+     *
+     * Отправка последовательная (внутри одной корутины), чтобы сохранить порядок.
+     */
+    fun sendSharedItems(items: List<SharedItem>, onDone: () -> Unit = {}) {
+        if (items.isEmpty()) {
+            onDone()
+            return
+        }
+
+        viewModelScope.launch {
+            val chat = currentChat.value
+            if (chat == null) {
+                onDone()
+                return@launch
+            }
+
+            items.forEach { item ->
+                val contentType = when (item) {
+                    is SharedItem.Text -> ContentType.TEXT_ENCRYPTED
+                    is SharedItem.File -> contentTypeForMime(item.mimeType)
+                }
+
+                messageService.create(
+                    item.bytes,
+                    chat.userId,
+                    contentType,
+                )
+                    .onCompletion {
+                        // после каждого сообщения обновляем кэш, чтобы UI видел прогресс
+                        loadMessagesAroundSpecificOrFirst()
+                    }
+                    .collect { /* сообщение создано; список перечитается в onCompletion */ }
+            }
+
+            loadMessagesAroundSpecificOrFirst()
+            onDone()
+        }
+    }
+
+    /**
+     * Маппинг mimeType -> ContentType.
+     * Сейчас в проекте есть только imageJpeg/videoMp4/TEXT_ENCRYPTED.
+     * Для прочих типов — заглушка на imageJpeg; замените на реальный файловый ContentType,
+     * когда он появится в домене.
+     */
+    private fun contentTypeForMime(mimeType: String): ContentType = when {
+        mimeType.startsWith("image/") -> ContentType.imageJpeg()
+        mimeType.startsWith("video/") -> ContentType.videoMp4()
+        // TODO: добавить ContentType.file(mimeType) или отдельные типы
+        else -> ContentType.imageJpeg()
     }
 
     private fun loadMessagesFromCache() {
@@ -112,14 +179,93 @@ class ChatScreenViewModel(
     }
 
     fun addMessage(text: String, callback: () -> Unit) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty())
+            return
+        addMessageInternal(
+            trimmed.toByteArray(Charsets.UTF_8),
+            ContentType.TEXT_ENCRYPTED,
+            onSent = callback
+        )
+    }
+
+    /**
+     * Возвращает payload для сообщения. Если он уже в Message — отдаёт его.
+     * Если null — грузит из БД (лениво) и кладёт в кэш + обновляет Message в списке.
+     */
+    fun getOrLoadPayload(message: Message, onLoaded: (ByteArray?) -> Unit) {
+        message.payload?.let { onLoaded(it); return }
+
+        payloadCache[message.internalId]?.let {
+            onLoaded(it)
+            return
+        }
+
+        // Если путь уже известен — читаем файл напрямую (быстрее, без БД)
+//        message.mediaPath?.let { path ->
+//            viewModelScope.launch {
+//                val bytes = withContext(Dispatchers.Main) { MediaFileStorage.read(path) }
+//                if (bytes != null) payloadCache[message.internalId] = bytes
+//                onLoaded(bytes)
+//            }
+//            return
+//        }
+
+        // Иначе — через БД (getDecryptedPayload сам разберётся: файл или шифротекст)
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.Main) {
+                messageCache.loadPayload(message.internalId)
+            }
+            if (bytes != null) {
+                payloadCache[message.internalId] = bytes
+                _messages.update { list ->
+                    list.map { m ->
+                        if (m.internalId == message.internalId) {
+                            m.payload = bytes
+                            m
+                        } else m
+                    }
+                }
+            }
+            onLoaded(bytes)
+        }
+    }
+
+    fun addImageMessage(bytes: ByteArray, onSent: () -> Unit = {}) {
+        addMessageInternal(
+            payload = bytes,
+            contentType = ContentType.imageJpeg()
+        ) { onSent() }
+    }
+
+    fun addVideoMessage(bytes: ByteArray, onSent: () -> Unit = {}) {
+        addMessageInternal(
+            payload = bytes,
+            contentType = ContentType.videoMp4()
+        ) { onSent() }
+    }
+
+    // Обобщённый метод — переиспользуй существующую логику addMessage
+    private fun addMessageInternal(
+        payload: ByteArray,
+        contentType: ContentType,
+        onSent: () -> Unit
+    ) {
+        // ... та же логика, что в addMessage, но payload = bytes, contentType = contentType
+        // статус SENDING -> CONFIRMED после ответа сервера
         viewModelScope.launch {
             val currentChatForMessage: Chat? = currentChat.value
             if (currentChatForMessage != null) {
-                messageService.create(text, currentChatForMessage.userId, _repliedMessage.value)
+                messageService.create(
+                    payload,
+                    currentChatForMessage.userId,
+                    contentType = contentType,
+                    _repliedMessage.value
+                )
                     .onCompletion {
                         replyTo(null)
                         loadMessagesAroundSpecificOrFirst()
-                        callback()
+                        onSent()
                     }
                     .collect { newMessage ->
                         // todo
@@ -214,6 +360,11 @@ class ChatScreenViewModel(
 
         val trimmedMessages = currentMessages.slice(startIdx..endIdx)
         _messages.value = trimmedMessages
+
+        val removed = currentMessages - trimmedMessages.toSet()
+        removed.forEach { m ->
+            m.mediaPath?.let { MediaFileStorage.delete(it) }
+        }
 
         // Обновляем центр
         centerMessage = center

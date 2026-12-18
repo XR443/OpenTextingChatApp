@@ -6,6 +6,8 @@ import kotlin.uuid.Uuid
 
 @ExperimentalUuidApi
 interface MessageCache {
+    /** Ленивая загрузка payload для медиа. Возвращает расшифрованные байты или null. */
+    fun loadPayload(internalId: Uuid): ByteArray?
     fun getMessageByInternalId(id: Uuid): Message
     fun getMessagesAuthoredBy(id: Uuid): List<Message>
     fun getMessageBetween(

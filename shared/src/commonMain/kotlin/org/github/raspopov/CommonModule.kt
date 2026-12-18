@@ -2,7 +2,6 @@ package org.github.raspopov
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.cio.CIO
-import io.ktor.client.plugins.HttpSend
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.plugins.websocket.WebSockets
@@ -17,14 +16,14 @@ import org.github.raspopov.services.KeysServiceImpl
 import org.github.raspopov.services.KtorAccountService
 import org.github.raspopov.services.KtorChatService
 import org.github.raspopov.services.KtorMessageService
-import org.github.raspopov.services.MessageCache
 import org.github.raspopov.services.MessageService
 import org.github.raspopov.views.ChatListViewModel
 import org.github.raspopov.views.ChatScreenViewModel
+import org.github.raspopov.views.KeysViewModel
 import org.github.raspopov.views.LoadingViewModel
 import org.github.raspopov.views.MasterPasswordViewModel
 import org.github.raspopov.views.ObserverViewModel
-import org.github.raspopov.views.PublicKeysViewModel
+import org.github.raspopov.views.QrKeyViewModel
 import org.github.raspopov.views.SettingsViewModel
 import org.koin.dsl.bind
 import org.koin.dsl.module
@@ -71,6 +70,7 @@ val commonModule = module {
     single<ChatListViewModel>()
     single<ChatScreenViewModel>()
     single<MasterPasswordViewModel>()
-    single<PublicKeysViewModel>()
+    single<KeysViewModel>()
+    single<QrKeyViewModel>()
     single<LoadingViewModel>()
 }

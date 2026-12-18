@@ -44,7 +44,7 @@ data class ContentType(
     val compression: Compression? = null,
     val quality: Quality? = null,
     val metadata: Map<String, String>? = null,
-    val extraParams: Map<String, String> = emptyMap()
+    val extraParams: MutableMap<String, String> = mutableMapOf()
 ) {
     // Полный идентификатор для БД
     val fullType: String
@@ -92,13 +92,13 @@ data class ContentType(
 
         fun textPlain(
             metadata: Map<String, String>? = null,
-            extraParams: Map<String, String> = emptyMap()
+            extraParams: MutableMap<String, String> = mutableMapOf()
         ) =
             ContentType("text/plain", metadata = metadata, extraParams = extraParams)
 
         fun textEncrypted(
             metadata: Map<String, String>? = null,
-            extraParams: Map<String, String> = emptyMap()
+            extraParams: MutableMap<String, String> = mutableMapOf()
         ) =
             ContentType(
                 "text/plain",
@@ -108,10 +108,10 @@ data class ContentType(
             )
 
         fun videoMp4(
-            encrypted: Boolean = false,
+            encrypted: Boolean = true,
             quality: Quality? = null,
             metadata: Map<String, String>? = null,
-            extraParams: Map<String, String> = emptyMap()
+            extraParams: MutableMap<String, String> = mutableMapOf()
         ) = ContentType(
             mimeType = "video/mp4",
             encrypted = encrypted,
@@ -121,10 +121,10 @@ data class ContentType(
         )
 
         fun imageJpeg(
-            encrypted: Boolean = false,
+            encrypted: Boolean = true,
             quality: Quality? = null,
             metadata: Map<String, String>? = null,
-            extraParams: Map<String, String> = emptyMap()
+            extraParams: MutableMap<String, String> = mutableMapOf()
         ) = ContentType(
             mimeType = "image/jpeg",
             encrypted = encrypted,
@@ -135,7 +135,7 @@ data class ContentType(
 
         fun pdfEncrypted(
             metadata: Map<String, String>? = null,
-            extraParams: Map<String, String> = emptyMap()
+            extraParams: MutableMap<String, String> = mutableMapOf()
         ) =
             ContentType(
                 "application/pdf",
@@ -146,7 +146,7 @@ data class ContentType(
 
         fun jsonEncryptedGzip(
             metadata: Map<String, String>? = null,
-            extraParams: Map<String, String> = emptyMap()
+            extraParams: MutableMap<String, String> = mutableMapOf()
         ) =
             ContentType(
                 mimeType = "application/json",
@@ -186,12 +186,12 @@ data class ContentType(
                 }
             }
 
-            val extra = params["extra_params"]?.let { metaStr ->
+            val extra: MutableMap<String, String>? = params["extra_params"]?.let { metaStr ->
                 try {
-                    Json.decodeFromString<Map<String, String>>(metaStr)
+                    Json.decodeFromString<MutableMap<String, String>>(metaStr)
                 } catch (e: Exception) {
                     // Если невалидный JSON, сохраняем как строку
-                    mapOf("raw" to metaStr)
+                    mutableMapOf("raw" to metaStr)
                 }
             }
             return ContentType(
@@ -200,7 +200,7 @@ data class ContentType(
                 compression = compression,
                 quality = quality,
                 metadata = metadata,
-                extraParams = extra ?: emptyMap()
+                extraParams = extra ?: mutableMapOf()
             )
         }
     }
@@ -235,6 +235,15 @@ class Message(
 
     var replied: Message? = null
 
+    /** Путь к файлу медиа на диске (для image/video). payload при этом null. */
+    var mediaPath: String? = null
     val isRead: Boolean
         get() = status == Status.READ
+
+    /** True, если payload уже загружен в память (не null) */
+    val hasPayload: Boolean
+        get() = payload != null && payload!!.isNotEmpty()
 }
+
+val Message.isImage: Boolean get() = contentType.mimeType.startsWith("image/")
+val Message.isVideo: Boolean get() = contentType.mimeType.startsWith("video/")

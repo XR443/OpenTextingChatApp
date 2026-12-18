@@ -44,7 +44,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.github.raspopov.composes.images.Icons
 import org.github.raspopov.composes.images.icons.EyeClosed
 import org.github.raspopov.composes.images.icons.EyeOpened
@@ -282,17 +284,25 @@ private fun validateAndGenerateKeys(
             onError("Master password cannot be empty")
             return
         }
+
         isConfirmMode && masterPassword != confirmPassword -> {
             onError("Passwords do not match")
             return
         }
     }
-    coroutineScope.launch {
+    coroutineScope.launch(Dispatchers.Default) {
         try {
             val keys = masterPasswordViewModel.onMasterPasswordEntered(masterPassword)
-            onSuccess(keys)
-        } catch (e: Exception) {
-            onError("Failed to generate keys: ${e.message}")
+            withContext(Dispatchers.Main) {
+                if (keys == null)
+                    onError("Не удалось создать ключи")
+                else
+                    onSuccess(keys)   // передаём реальные ключи, а не заглушку
+            }
+        } catch (t: Throwable) {
+            withContext(Dispatchers.Main) {
+                onError("Failed to generate keys: ${t.message}")
+            }
         }
     }
 }

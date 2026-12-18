@@ -23,6 +23,7 @@ LIMIT ?;
 getUnsent:
 SELECT * FROM messages
 WHERE author = ? AND account_id = ? AND id IS NULL
+  AND created < (strftime('%s','now') - 15) * 1000
 ORDER BY created ASC
 LIMIT ?;
 

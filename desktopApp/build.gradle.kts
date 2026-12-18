@@ -23,6 +23,9 @@ dependencies {
     implementation(libs.ktor.client.cio)
     implementation(libs.ktor.client.websockets)
     implementation(libs.ktor.client.content.negotiation)
+
+    implementation(libs.skiko)
+    implementation(libs.skiko.awt)
 }
 
 compose.desktop {

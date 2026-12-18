@@ -46,6 +46,8 @@ kotlin {
         androidMain.dependencies {
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.sqldelight.android.driver)
+
+            implementation(libs.zxing.android.embedded)
         }
         jvmMain.dependencies {
             implementation(libs.sqldelight.jvm.driver)
@@ -75,6 +77,8 @@ kotlin {
             implementation(libs.ktor.client.websockets)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.sqldelight.runtime)
+
+            implementation(libs.qrose)
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)

@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import org.github.raspopov.composes.images.Icons
 import org.github.raspopov.composes.images.icons.Add
 import org.github.raspopov.composes.images.icons.Copy
@@ -58,18 +60,21 @@ import org.github.raspopov.composes.images.icons.XCirce
 import org.github.raspopov.domain.Chat
 import org.github.raspopov.dto.PublicKeyInfo
 import org.github.raspopov.extensions.toBase64
+import org.github.raspopov.services.platform.rememberQrScannerLauncher
 import org.github.raspopov.theme.DarkColorScheme
+import org.github.raspopov.views.KeysViewModel
 import org.github.raspopov.views.LoadingViewModel
-import org.github.raspopov.views.PublicKeysViewModel
+import org.github.raspopov.views.QrKeyPayload
+import org.github.raspopov.views.QrKeyViewModel
 import org.github.raspopov.views.SettingsViewModel
 import org.koin.compose.viewmodel.koinViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PublicKeyManagerScreen(
+fun KeyManagerScreen(
     onNavigateBack: () -> Unit = {}
 ) {
-    val publicKeyViewModel = koinViewModel<PublicKeysViewModel>()
+    val publicKeyViewModel = koinViewModel<KeysViewModel>()
     val settingsViewModel = koinViewModel<SettingsViewModel>()
 
     publicKeyViewModel.loadKeys()
@@ -105,6 +110,23 @@ fun PublicKeyManagerScreen(
                 keyEntry.first.name.contains(searchQuery, ignoreCase = true)
             }
         }
+    }
+
+    val qrViewModel = koinViewModel<QrKeyViewModel>()
+    val qrPayload by qrViewModel.qrPayload.collectAsState()
+    val qrError by qrViewModel.error.collectAsState()
+    val isImporting by qrViewModel.isImporting.collectAsState()
+
+    var showGeneratePrompt by remember { mutableStateOf(false) }
+    var showScanPrompt by remember { mutableStateOf(false) }
+    var showQrDialog by remember { mutableStateOf(false) }
+    var pendingScanContent by remember { mutableStateOf<String?>(null) }
+    var promptError by remember { mutableStateOf<String?>(null) }
+
+    val json = remember { Json { ignoreUnknownKeys = true } }
+
+    val scannerLauncher = rememberQrScannerLauncher { content ->
+        if (content != null) pendingScanContent = content
     }
 
     // Диалог добавления ключа (старый способ)
@@ -170,6 +192,7 @@ fun PublicKeyManagerScreen(
                                 )
                             }
                         }
+
                         ExportState.Success -> {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -188,6 +211,7 @@ fun PublicKeyManagerScreen(
                                 )
                             }
                         }
+
                         ExportState.Error -> {
                             Text(
                                 text = "Ошибка при экспорте ключа. Попробуйте позже.",
@@ -195,6 +219,7 @@ fun PublicKeyManagerScreen(
                                 color = DarkColorScheme.error
                             )
                         }
+
                         ExportState.Idle -> {
                             // Ничего не показываем
                         }
@@ -256,6 +281,99 @@ fun PublicKeyManagerScreen(
         )
     }
 
+    // 1. Ввод пароля для генерации QR
+    if (showGeneratePrompt) {
+        MasterPasswordPromptDialog(
+            title = "Подтвердите генерацию QR",
+            error = promptError,
+            onConfirm = { pwd ->
+                if (qrViewModel.verifyMasterPasswordAndGenerateQr(pwd)) {
+                    showGeneratePrompt = false
+                    showQrDialog = true
+                } else {
+                    promptError = qrViewModel.error.value
+                }
+            },
+            onDismiss = {
+                showGeneratePrompt = false
+                promptError = null
+                qrViewModel.clearError()
+            }
+        )
+    }
+
+    // 2. Показ QR
+    if (showQrDialog && qrPayload != null) {
+        val payloadJson = remember(qrPayload) {
+            json.encodeToString(QrKeyPayload.serializer(), qrPayload!!)
+        }
+        AlertDialog(
+            onDismissRequest = {
+                showQrDialog = false
+                qrViewModel.clearQr()
+            },
+            title = { Text("QR с ключами") },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    QrCodeImage(content = payloadJson)
+                    Text(
+                        text = "Пользователь: ${qrPayload!!.username}\nID: ${qrPayload!!.userId}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = "⚠️ Содержит приватный ключ. Не показывайте посторонним!",
+                        color = DarkColorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showQrDialog = false
+                    qrViewModel.clearQr()
+                }) { Text("Закрыть") }
+            }
+        )
+    }
+
+    // 3. Ввод пароля перед сканированием
+    if (showScanPrompt) {
+        MasterPasswordPromptDialog(
+            title = "Подтвердите сканирование QR",
+            error = promptError,
+            onConfirm = { pwd ->
+                if (qrViewModel.verifyMasterPasswordOnly(pwd)) {
+                    showScanPrompt = false
+                    scannerLauncher.launch()
+                } else {
+                    promptError = qrViewModel.error.value
+                }
+            },
+            onDismiss = {
+                showScanPrompt = false
+                promptError = null
+                qrViewModel.clearError()
+            }
+        )
+    }
+
+    // 4. Обработка результата сканирования
+    LaunchedEffect(pendingScanContent) {
+        val content = pendingScanContent ?: return@LaunchedEffect
+        qrViewModel.importFromQrContent(content) {
+            publicKeyViewModel.showToast("Ключ импортирован из QR")
+            publicKeyViewModel.loadKeys()
+        }
+        pendingScanContent = null
+    }
+
+    // 5. Индикатор импорта (опционально)
+    if (isImporting) {
+        // можно показать CircularProgressIndicator поверх или в диалоге
+    }
     // Диалог результатов поиска на сервере
     if (showServerSearchResults) {
         AlertDialog(
@@ -460,7 +578,7 @@ fun PublicKeyManagerScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Управление аккаунтами") },
+                title = { Text("Управление ключами") },
                 navigationIcon = {
                     IconButton(
                         onClick = onNavigateBack,
@@ -473,6 +591,20 @@ fun PublicKeyManagerScreen(
                     }
                 },
                 actions = {
+                    // QR: генерация
+                    IconButton(onClick = {
+                        promptError = null
+                        showGeneratePrompt = true
+                    }) {
+                        Icon(Icons.FileAdd, contentDescription = "Показать QR с ключами")
+                    }
+                    // QR: сканирование
+                    IconButton(onClick = {
+                        promptError = null
+                        showScanPrompt = true
+                    }) {
+                        Icon(Icons.Upload, contentDescription = "Сканировать QR")
+                    }
                     // Кнопка поиска на сервере
                     IconButton(
                         onClick = {
@@ -869,6 +1001,7 @@ fun AddPublicKeyContent(
                     enabled = true
                 )
             }
+
             SearchMode.NAME -> {
                 OutlinedTextField(
                     value = username,

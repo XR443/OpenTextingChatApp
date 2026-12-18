@@ -1,5 +1,6 @@
 package org.github.raspopov.composes
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -11,17 +12,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
@@ -54,6 +59,7 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,8 +81,11 @@ import org.github.raspopov.composes.images.icons.Upload
 import org.github.raspopov.composes.images.icons.XCirce
 import org.github.raspopov.domain.Chat
 import org.github.raspopov.domain.Message
+import org.github.raspopov.dto.SharedItem
 import org.github.raspopov.extensions.FormatPatterns
 import org.github.raspopov.extensions.format
+import org.github.raspopov.services.platform.decodeImageBitmap
+import org.github.raspopov.services.platform.rememberMediaPicker
 import org.github.raspopov.theme.DarkColorScheme
 import org.github.raspopov.views.ChatScreenViewModel
 import org.github.raspopov.views.SettingsViewModel
@@ -97,6 +106,7 @@ enum class ScrollDirection {
 fun ChatScreen(
     chat: Chat, modifier: Modifier = Modifier,
     onBack: () -> Unit = {},
+    initialSharedItems: List<SharedItem>? = null,
 ) {
     val listState = rememberLazyListState()
     val settingsViewModel = koinViewModel<SettingsViewModel>()
@@ -104,6 +114,19 @@ fun ChatScreen(
     val chatScreenViewModel = koinViewModel<ChatScreenViewModel>()
 
     val messages by chatScreenViewModel.messages.collectAsState()
+
+    // === SHARED ITEMS: отправка при первом входе ===
+    // Отправляем ровно один раз на этот экземпляр ChatScreen/чат.
+    var sharedSent by rememberSaveable(chat) { mutableStateOf(false) }
+    LaunchedEffect(chat.userId) {
+        if (!sharedSent && !initialSharedItems.isNullOrEmpty()) {
+            sharedSent = true
+            chatScreenViewModel.sendSharedItems(initialSharedItems) {
+                // После отправки — подтягиваем сообщения и скроллим вниз
+                // (scrollFollowing объявлен ниже, поэтому просто вызываем reload)
+            }
+        }
+    }
 
     // Состояние для последнего прочитанного сообщения
     //    var lastReadMessageId by remember { mutableStateOf<Uuid?>(null) }
@@ -122,6 +145,10 @@ fun ChatScreen(
     var isFollowing by remember { mutableStateOf(true) }
     var showFollowButton by remember { mutableStateOf(false) }
     var isReady by remember { mutableStateOf(false) }
+
+    val loadPayload: (Message, (ByteArray?) -> Unit) -> Unit = remember(chatScreenViewModel) {
+        { msg, cb -> chatScreenViewModel.getOrLoadPayload(msg, cb) }
+    }
 
     val loadingState by chatScreenViewModel.loadingState.collectAsState()
 
@@ -286,6 +313,13 @@ fun ChatScreen(
     }
 
     val hasNewMessages by chatScreenViewModel.newMessages.collectAsState()
+
+    // Полноэкранный просмотр медиа
+    var fullscreenImage by remember { mutableStateOf<Message?>(null) }
+    var fullscreenVideo by remember { mutableStateOf<Message?>(null) }
+    // Полноэкранный просмотр цитируемого сообщения (полный текст/медиа)
+    var fullscreenReply by remember { mutableStateOf<Message?>(null) }
+
     Surface() {
         Box(
             modifier = Modifier.fillMaxSize()
@@ -315,8 +349,13 @@ fun ChatScreen(
                             )
                         }
                         MessageItem(
-                            message = message, isMyMessage = settingsViewModel.isMy(message),
-                            onReplyClick = { chatScreenViewModel.replyTo(it) }
+                            message = message,
+                            isMyMessage = settingsViewModel.isMy(message),
+                            loadPayload = loadPayload,
+                            onReplyClick = { chatScreenViewModel.replyTo(it) },
+                            onImageClick = { fullscreenImage = it },
+                            onVideoClick = { fullscreenVideo = it },
+                            onReplyQuoteClick = { fullscreenReply = it }
                         )
                     }
 
@@ -339,24 +378,47 @@ fun ChatScreen(
                 repliedMessageState?.let { replied ->
                     ReplyPreview(
                         message = replied,
-                        onCancel = { chatScreenViewModel.replyTo(null) }
+                        onCancel = { chatScreenViewModel.replyTo(null) },
+                        onClick = { fullscreenReply = replied }
                     )
                 }
+
+                @ExperimentalUuidApi
+                fun scrollFollowing() {
+                    if (isFollowing && messages.all { m -> settingsViewModel.isMy(m) || m.isRead }) {
+                        isReady = false
+                        coroutineScope.launch {
+                            // todo как подгрузить сообщения если они выгружен
+                            listState.animateScrollToItem(0)
+                            delay(250)
+                            isReady = true
+                        }
+                    }
+                }
+
+                val mediaPicker = rememberMediaPicker()
                 MessageInputFieldWithAttachment(
                     onSendMessage = { it ->
                         chatScreenViewModel.addMessage(it) {
-                            if (isFollowing && messages.all { m -> settingsViewModel.isMy(m) || m.isRead }) {
-                                isReady = false
-                                coroutineScope.launch {
-                                    // todo как подгрузить сообщения если они выгружен
-                                    listState.animateScrollToItem(0)
-                                    delay(250)
-                                    isReady = true
-                                }
+                            scrollFollowing()
+                        }
+                    },
+                    onAttachFile = {
+                        mediaPicker.pick { picked ->
+                            if (picked == null) return@pick
+                            when {
+                                picked.mimeType.startsWith("image/") ->
+                                    chatScreenViewModel.addImageMessage(picked.bytes) {
+                                        scrollFollowing()
+                                    }
+
+                                picked.mimeType.startsWith("video/") ->
+                                    chatScreenViewModel.addVideoMessage(picked.bytes) {
+                                        scrollFollowing()
+                                    }
                             }
                         }
                     },
-                    onAttachFile = {},
                     modifier = modifier
                 )
             }
@@ -407,6 +469,29 @@ fun ChatScreen(
                     }
                 }
 
+            // Полноэкранный просмотр изображения
+            fullscreenImage?.let { msg ->
+                FullscreenImageViewer(
+                    message = msg,
+                    onDismiss = { fullscreenImage = null },
+                    loadPayload = loadPayload
+                )
+            }
+            // Полноэкранный просмотр видео
+            fullscreenVideo?.let { msg ->
+                FullscreenVideoViewer(
+                    message = msg,
+                    onDismiss = { fullscreenVideo = null }
+                )
+            }
+            // Полноэкранный просмотр цитируемого сообщения
+            fullscreenReply?.let { msg ->
+                FullscreenReplyViewer(
+                    message = msg,
+                    onDismiss = { fullscreenReply = null },
+                    loadPayload = loadPayload
+                )
+            }
         }
     }
 
@@ -417,6 +502,7 @@ fun ReplyPreview(
     message: Message,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    onClick: () -> Unit = {},
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -425,7 +511,8 @@ fun ReplyPreview(
         Row(
             modifier = Modifier
                 .padding(horizontal = 12.dp, vertical = 8.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .clickable(onClick = onClick),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -442,7 +529,11 @@ fun ReplyPreview(
                     color = DarkColorScheme.primary
                 )
                 Text(
-                    text = message.payload?.decodeToString().orEmpty(),
+                    text = when {
+                        message.contentType.mimeType.startsWith("image/") -> "Изображение"
+                        message.contentType.mimeType.startsWith("video/") -> "Видео"
+                        else -> message.payload?.decodeToString().orEmpty()
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = DarkColorScheme.onSurface.copy(alpha = 0.7f),
                     maxLines = 1,
@@ -481,25 +572,39 @@ fun TopPanelPreview() {
 
 @Composable
 fun MessageItem(
-    message: Message, isMyMessage: Boolean, onReplyClick: (Message) -> Unit = {}
+    message: Message,
+    isMyMessage: Boolean,
+    onReplyClick: (Message) -> Unit = {},
+    onImageClick: (Message) -> Unit = {},
+    onVideoClick: (Message) -> Unit = {},
+    onReplyQuoteClick: (Message) -> Unit = {},
+    loadPayload: (Message, (ByteArray?) -> Unit) -> Unit
 ) {
-    // Вариант 1: Использование Row с выравниванием
     Row(
-        modifier = Modifier.fillMaxWidth().padding(
-            horizontal = 8.dp, vertical = 4.dp
-        ), horizontalArrangement = if (isMyMessage) {
-            Arrangement.End  // Мои справа
-        } else {
-            Arrangement.Start  // Чужие слева
-        }
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = if (isMyMessage) Arrangement.End else Arrangement.Start
     ) {
-        MessageBubble(message, isMyMessage, onReplyClick)
+        MessageBubble(
+            message = message,
+            isMyMessage = isMyMessage,
+            loadPayload = loadPayload,
+            onReplyClick = onReplyClick,
+            onImageClick = onImageClick,
+            onVideoClick = onVideoClick,
+            onReplyQuoteClick = onReplyQuoteClick
+        )
     }
 }
 
 @Composable
 fun MessageBubble(
-    message: Message, isMyMessage: Boolean, onReplyClick: (Message) -> Unit = {}
+    message: Message,
+    isMyMessage: Boolean,
+    onReplyClick: (Message) -> Unit = {},
+    onImageClick: (Message) -> Unit = {},
+    onVideoClick: (Message) -> Unit = {},
+    onReplyQuoteClick: (Message) -> Unit = {},
+    loadPayload: (Message, (ByteArray?) -> Unit) -> Unit
 ) {
     val shape = if (isMyMessage) {
         // Мои сообщения - скругление справа
@@ -534,16 +639,42 @@ fun MessageBubble(
                 ReplyQuote(
                     reply = reply,
                     isMyMessage = isMyMessage,
-//                    onClick = { onReplyPreviewClick(reply.id) }
+                    onClick = { onReplyQuoteClick(reply) }
                 )
                 Spacer(Modifier.height(6.dp))
             }
-            SelectionContainer {
-                Text(
-                    text = message.payload!!.decodeToString(),
-                    color = DarkColorScheme.onBackground,
-                    style = MaterialTheme.typography.bodyMedium
-                )
+            // === Вложение или текст ===
+            when {
+                message.contentType.mimeType.startsWith("image/") -> {
+                    MessageImage(
+                        message = message,
+                        loadPayload = loadPayload,
+                        onClick = { onImageClick(message) }
+                    )
+                }
+
+                message.contentType.mimeType.startsWith("video/") -> {
+                    MessageVideoPreview(
+                        message = message,
+                        loadPayload = loadPayload,
+                        onClick = { onVideoClick(message) }
+                    )
+                }
+
+                else -> {
+                    val rawText = message.payload?.decodeToString().orEmpty()
+                    val linkColor = DarkColorScheme.primary
+                    val annotated = remember(rawText, linkColor) {
+                        annotateLinks(rawText, linkColor)
+                    }
+                    SelectionContainer {
+                        Text(
+                            text = annotated,
+                            color = DarkColorScheme.onBackground,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -598,17 +729,156 @@ fun MessageBubble(
 }
 
 @Composable
+fun MessageImage(
+    message: Message,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {},
+    loadPayload: (Message, (ByteArray?) -> Unit) -> Unit = { _, cb -> cb(null) }
+) {
+    // Локальный state для байтов: если payload уже есть — берём его, иначе грузим
+    var bytes by remember(message.internalId) { mutableStateOf(message.payload) }
+    var loading by remember(message.internalId) { mutableStateOf(message.payload == null) }
+
+    LaunchedEffect(message.internalId) {
+        if (bytes == null) {
+            loading = true
+            loadPayload(message) { loaded ->
+                bytes = loaded
+                loading = false
+            }
+        }
+    }
+
+    when {
+        loading -> {
+            Box(
+                modifier = modifier.fillMaxWidth().height(160.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(DarkColorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+            }
+        }
+
+        bytes != null -> {
+            val bitmap = remember(bytes) { decodeImageBitmap(bytes!!) }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "Изображение",
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 240.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onClick),
+                    contentScale = ContentScale.Fit
+                )
+            } else {
+                Text("Не удалось загрузить изображение", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+
+        else -> {
+            Text("Изображение недоступно", style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+fun MessageVideoPreview(
+    message: Message,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {},
+    loadPayload: (Message, (ByteArray?) -> Unit) -> Unit = { _, cb -> cb(null) }
+) {
+    var bytes by remember(message.internalId) { mutableStateOf(message.payload) }
+    var loading by remember(message.internalId) { mutableStateOf(message.payload == null) }
+
+    LaunchedEffect(message.internalId) {
+        if (bytes == null) {
+            loading = true
+            loadPayload(message) { loaded ->
+                bytes = loaded
+                loading = false
+            }
+        }
+    }
+
+    val sizeKb = (bytes?.size ?: 0) / 1024
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(160.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.6f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        if (loading) {
+            CircularProgressIndicator(modifier = Modifier.size(24.dp), color = Color.White)
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    Icons.Upload,
+                    contentDescription = "Видео",
+                    tint = Color.White,
+                    modifier = Modifier.size(48.dp)
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Видео • $sizeKb КБ",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MessageVideo(message: Message, modifier: Modifier = Modifier) {
+    // Простейший вариант: показываем заглушку + размер.
+    // Плеер (Media3/ExoPlayer на Android, VLC/Compose Video на desktop) подключается позже.
+    val sizeKb = (message.payload?.size ?: 0) / 1024
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(160.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                Icons.Upload, // замени на Play-иконку, если есть
+                contentDescription = "Видео",
+                tint = Color.White,
+                modifier = Modifier.size(48.dp)
+            )
+            Text(
+                text = "Видео • ${sizeKb} КБ",
+                color = Color.White,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+}
+
+@Composable
 private fun ReplyQuote(
     reply: Message,
     isMyMessage: Boolean,
     onClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    // Цвет полоски: для своих — primary, для чужих — вторичный оттенок
     val accentColor = if (isMyMessage) DarkColorScheme.primary
     else DarkColorScheme.tertiary
 
     val backgroundColor = DarkColorScheme.surface.copy(alpha = 0.4f)
+
+    val isImage = reply.contentType.mimeType.startsWith("image/")
+    val isVideo = reply.contentType.mimeType.startsWith("video/")
 
     Row(
         modifier = modifier
@@ -632,7 +902,7 @@ private fun ReplyQuote(
                 .weight(1f)
                 .padding(end = 8.dp)
         ) {
-            // Имя автора (если есть)
+            // Имя автора
             Text(
                 text = reply.author.toString(),
                 style = MaterialTheme.typography.labelSmall,
@@ -640,14 +910,42 @@ private fun ReplyQuote(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            // Текст цитируемого сообщения
-            Text(
-                text = reply.payload!!.decodeToString(),
-                style = MaterialTheme.typography.bodySmall,
-                color = DarkColorScheme.onSurface.copy(alpha = 0.85f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            // Текст / подпись медиа
+            when {
+                isImage -> {
+                    Text(
+                        text = "Изображение",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DarkColorScheme.onSurface.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                isVideo -> {
+                    Text(
+                        text = "Видео",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DarkColorScheme.onSurface.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                else -> {
+                    val rawText = reply.payload?.decodeToString().orEmpty()
+                    val annotated = remember(rawText) {
+                        annotateLinks(rawText, DarkColorScheme.onSurface.copy(alpha = 0.85f))
+                    }
+                    Text(
+                        text = annotated,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = DarkColorScheme.onSurface.copy(alpha = 0.85f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }
@@ -738,17 +1036,262 @@ fun MessageInputFieldWithAttachment(
 }
 
 @Composable
-@Preview(showBackground = true)
-fun MessageInputFieldWithAttachmentPreview() {
-    MessageInputFieldWithAttachment(onSendMessage = { it -> it }, onAttachFile = {})
+fun FullscreenImageViewer(
+    message: Message,
+    onDismiss: () -> Unit,
+    loadPayload: (Message, (ByteArray?) -> Unit) -> Unit = { _, cb -> cb(null) }
+) {
+    var bytes by remember(message.internalId) { mutableStateOf(message.payload) }
+    LaunchedEffect(message.internalId) {
+        if (bytes == null) loadPayload(message) { bytes = it }
+    }
+    val bitmap = remember(bytes) { bytes?.let { decodeImageBitmap(it) } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.95f))
+            .clickable(onClick = onDismiss)
+            .systemBarsPadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = "Просмотр изображения",
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                contentScale = ContentScale.Fit
+            )
+        } else {
+            Text(
+                "Не удалось загрузить изображение",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+        ) {
+            Icon(
+                Icons.XCirce,
+                contentDescription = "Закрыть",
+                tint = Color.White
+            )
+        }
+    }
 }
 
 @Composable
-@Preview(showBackground = true)
-fun ChatPreview() {
-    ChatScreen(
-        Chat(
-            Uuid.random(), "Name"
-        ),
-    )
+fun FullscreenVideoViewer(
+    message: Message,
+    onDismiss: () -> Unit
+) {
+    val sizeKb = (message.payload?.size ?: 0) / 1024
+
+//    var bytes by remember(message.internalId) { mutableStateOf(message.payload) }
+//    LaunchedEffect(message.internalId) {
+//        if (bytes == null) loadPayload(message) { bytes = it }
+//    }
+//    val bitmap = remember(bytes) { bytes?.let { decodeImageBitmap(it) } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .clickable(onClick = onDismiss)
+            .systemBarsPadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(
+                imageVector = Icons.Upload, // Play-иконка
+                contentDescription = "Видео",
+                tint = Color.White,
+                modifier = Modifier.size(72.dp)
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Видео • $sizeKb КБ",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Плеер подключим отдельно",
+                color = Color.White.copy(alpha = 0.6f),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+        ) {
+            Icon(
+                Icons.XCirce,
+                contentDescription = "Закрыть",
+                tint = Color.White
+            )
+        }
+    }
+}
+
+@Composable
+fun FullscreenReplyViewer(
+    message: Message,
+    onDismiss: () -> Unit,
+    loadPayload: (Message, (ByteArray?) -> Unit) -> Unit = { _, cb -> cb(null) }
+) {
+    val isImage = message.contentType.mimeType.startsWith("image/")
+    val isVideo = message.contentType.mimeType.startsWith("video/")
+
+    var bytes by remember(message.internalId) { mutableStateOf(message.payload) }
+    LaunchedEffect(message.internalId) {
+        if (bytes == null && (isImage || isVideo)) {
+            loadPayload(message) { bytes = it }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.92f))
+            .clickable(onClick = onDismiss)
+            .systemBarsPadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp)
+                .clickable(enabled = false) {}, // чтобы клик по карточке не закрывал оверлей
+            shape = RoundedCornerShape(16.dp),
+            color = DarkColorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                // Автор + время
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = message.author.toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = DarkColorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = message.created.format(FormatPatterns.HH_MM),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DarkColorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+
+                // Контент: медиа или полный текст
+                when {
+                    isImage -> {
+                        if (bytes != null) {
+                            val bitmap = remember(bytes) { decodeImageBitmap(bytes!!) }
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap,
+                                    contentDescription = "Изображение",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 400.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Fit
+                                )
+                            } else {
+                                Text(
+                                    "Не удалось загрузить изображение",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                            }
+                        }
+                    }
+
+                    isVideo -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(200.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.6f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Upload,
+                                    contentDescription = "Видео",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "Видео • ${(bytes?.size ?: 0) / 1024} КБ",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val rawText = message.payload?.decodeToString().orEmpty()
+                        val linkColor = DarkColorScheme.primary
+                        val annotated = remember(rawText, linkColor) {
+                            annotateLinks(rawText, linkColor)
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = annotated,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = DarkColorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Кнопка закрытия
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(16.dp)
+        ) {
+            Icon(
+                Icons.XCirce,
+                contentDescription = "Закрыть",
+                tint = Color.White
+            )
+        }
+    }
 }

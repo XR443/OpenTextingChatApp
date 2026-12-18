@@ -9,6 +9,8 @@ import javax.crypto.spec.SecretKeySpec
 
 
 actual object CryptoPlatform {
+
+    val secureRandom = SecureRandom()
     actual fun pbkdf2(
         password: ByteArray,
         salt: ByteArray,
@@ -77,11 +79,13 @@ actual object CryptoPlatform {
         } catch (e: Exception) {
             // todo сделать логирование
 //            throw RuntimeException("Decryption failed", e)
-            return "Decryption failed".encodeToByteArray()
+//            return "Decryption failed".encodeToByteArray()
+            println("Decryption failed: $e")
+            return encryptedData;
         }
     }
 
     actual fun randomBytes(array: ByteArray) {
-        SecureRandom().nextBytes(array)
+        secureRandom.nextBytes(array)
     }
 }

@@ -99,6 +99,13 @@ class SettingsViewModel(
         }
     }
 
+    fun updateOnlyAccountKeys(account: Account, callback: () -> Unit) {
+        viewModelScope.launch {
+            _accounts.update { accountDatabase.updateWithKeys(account) }
+            callback()
+        }
+    }
+
     fun deleteAccount(accountId: Uuid) {
         _accounts.update { accountDatabase.delete(accountId) }
     }

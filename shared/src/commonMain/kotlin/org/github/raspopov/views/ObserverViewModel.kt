@@ -23,8 +23,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.github.raspopov.services.AccountService
+import org.github.raspopov.services.MessageService
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock.System.now
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -33,6 +35,7 @@ class ObserverViewModel(
     private val accountService: AccountService,
     private val client: HttpClient,
     private val settingsViewModel: SettingsViewModel,
+    private val messageService: MessageService,
     private val masterPasswordViewModel: MasterPasswordViewModel,
     private val chatListViewModel: ChatListViewModel,
     private val chatScreenViewModel: ChatScreenViewModel,
@@ -47,99 +50,117 @@ class ObserverViewModel(
 
     fun runWatcher() {
         viewModelScope.launch {
-            val keys = masterPasswordViewModel.uiState.value.keys
-            if (!settingsViewModel.isHaveAccounts() || keys == null) {
-                isRunning.update { false }
-                return@launch
+            webSocketWatcher()
+        }
+        viewModelScope.launch {
+            sendMessageWatcher()
+        }
+    }
+
+    private suspend fun sendMessageWatcher() {
+        while (isRunning.value) {
+            try {
+                messageService.sendUnsent()
+            } catch (e: Exception) {
+                println("sendUnsent error: ${e.message}")
             }
+            delay(1500.milliseconds)
+        }
+    }
 
-            isRunning.update { true }
+    private suspend fun webSocketWatcher() {
+        val keys = masterPasswordViewModel.uiState.value.keys
+        if (!settingsViewModel.isHaveAccounts() || keys == null) {
+            isRunning.update { false }
+            return
+        }
 
-            // Бесконечный цикл переподключения
-            while (isRunning.value) {
-                var shouldReconnect = true
-                try {
-                    val token = accountService.login()?.token ?: break
-                    val urlString =
-                        "${settingsViewModel.mainAccount.value!!.host}/messages/new/notification/ws"
+        isRunning.update { true }
 
-                    client.webSocket(
-                        urlString,
-                        {
-                            url.protocol = URLProtocol.WS
-                            header(HttpHeaders.Authorization, "Bearer $token")
-                            // Важно: устанавливаем таймауты
-                            timeout {
-                                connectTimeoutMillis = 5000
-                                requestTimeoutMillis = 60000
-                            }
-                        }
-                    ) {
-                        session.update { this }
-                        println("WebSocket connected at ${now()}")
+        // Бесконечный цикл переподключения
+        while (isRunning.value) {
+            var shouldReconnect = true
+            try {
+                val token = accountService.login()?.token ?: break
+                val urlString =
+                    "${settingsViewModel.mainAccount.value!!.host}/messages/new/notification/ws"
 
-                        try {
-                            // Обработка входящих сообщений
-                            for (frame in incoming) {
-                                if (processFrame(frame)) {
-                                    shouldReconnect = true
-                                    break
-                                }
-                            }
-                        } catch (e: CancellationException) {
-                            // Это нормальное закрытие от корутины
-                            println("WebSocket cancelled manually")
-                            shouldReconnect = false
-                        } catch (e: ClosedReceiveChannelException) {
-                            // Канал закрыт - обычно при разрыве соединения
-                            // Это НЕ ошибка, а сигнал о разрыве
-                            println("WebSocket receive channel closed - connection lost")
-                            shouldReconnect = true
-                        } catch (e: IOException) {
-                            // Сетевые ошибки (обрыв соединения, таймаут)
-                            println("WebSocket IO error: ${e.message}")
-                            shouldReconnect = true
-                        } catch (e: Exception) {
-                            // Любые другие ошибки
-                            println("WebSocket unexpected error: ${e.message}")
-                            e.printStackTrace()
-                            shouldReconnect = true
-                        } finally {
-                            // Закрываем соединение, если оно еще открыто
-                            try {
-                                if (session.value != null) {
-                                    this.close(
-                                        CloseReason(
-                                            CloseReason.Codes.NORMAL,
-                                            "Client shutdown"
-                                        )
-                                    )
-                                }
-                            } catch (e: Exception) {
-                                // Игнорируем ошибки закрытия
-                            }
-                            session.update { null }
-                            println("WebSocket disconnected at ${now()}")
+                client.webSocket(
+                    urlString,
+                    {
+                        url.protocol = URLProtocol.WS
+                        header(HttpHeaders.Authorization, "Bearer $token")
+                        // Важно: устанавливаем таймауты
+                        timeout {
+                            connectTimeoutMillis = 5000
+                            requestTimeoutMillis = 60000
                         }
                     }
-                } catch (e: Exception) {
-                    // Ошибка при установке соединения
-                    println("Failed to connect WebSocket: ${e.message}")
-                    shouldReconnect = true
-                }
+                ) {
+                    session.update { this }
+                    println("WebSocket connected at ${now()}")
 
-                // Решение о переподключении
-                if (shouldReconnect && isRunning.value) {
-                    println("Reconnecting in 3 seconds...")
-                    delay(3000) // Задержка перед переподключением
-                } else {
-                    // Если не нужно переподключаться или isRunning=false - выходим из внешнего цикла
-                    break
+                    try {
+                        // Обработка входящих сообщений
+                        for (frame in incoming) {
+                            if (processFrame(frame)) {
+                                shouldReconnect = true
+                                break
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        // Это нормальное закрытие от корутины
+                        println("WebSocket cancelled manually")
+                        shouldReconnect = false
+                    } catch (e: ClosedReceiveChannelException) {
+                        // Канал закрыт - обычно при разрыве соединения
+                        // Это НЕ ошибка, а сигнал о разрыве
+                        println("WebSocket receive channel closed - connection lost")
+                        shouldReconnect = true
+                    } catch (e: IOException) {
+                        // Сетевые ошибки (обрыв соединения, таймаут)
+                        println("WebSocket IO error: ${e.message}")
+                        shouldReconnect = true
+                    } catch (e: Exception) {
+                        // Любые другие ошибки
+                        println("WebSocket unexpected error: ${e.message}")
+                        e.printStackTrace()
+                        shouldReconnect = true
+                    } finally {
+                        // Закрываем соединение, если оно еще открыто
+                        try {
+                            if (session.value != null) {
+                                this.close(
+                                    CloseReason(
+                                        CloseReason.Codes.NORMAL,
+                                        "Client shutdown"
+                                    )
+                                )
+                            }
+                        } catch (e: Exception) {
+                            // Игнорируем ошибки закрытия
+                        }
+                        session.update { null }
+                        println("WebSocket disconnected at ${now()}")
+                    }
                 }
+            } catch (e: Exception) {
+                // Ошибка при установке соединения
+                println("Failed to connect WebSocket: ${e.message}")
+                shouldReconnect = true
             }
 
-            isRunning.update { false }
+            // Решение о переподключении
+            if (shouldReconnect && isRunning.value) {
+                println("Reconnecting in 3 seconds...")
+                delay(3000) // Задержка перед переподключением
+            } else {
+                // Если не нужно переподключаться или isRunning=false - выходим из внешнего цикла
+                break
+            }
         }
+
+        isRunning.update { false }
     }
 
     fun stopWatcher() {

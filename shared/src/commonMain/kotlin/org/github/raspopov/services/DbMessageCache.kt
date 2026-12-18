@@ -18,6 +18,10 @@ class DbMessageCacheImpl(
     private val messageDatabase: MessageDatabase =
         MessageDatabase(databaseDriverFactory, settingsViewModel, masterPasswordViewModel)
 
+    override fun loadPayload(internalId: Uuid): ByteArray? {
+        return messageDatabase.getDecryptedPayload(internalId)
+    }
+
     override fun getMessageByInternalId(id: Uuid): Message {
         return messageDatabase.getMessageByInternalId(id)
     }
