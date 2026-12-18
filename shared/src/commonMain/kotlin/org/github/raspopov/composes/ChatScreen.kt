@@ -1,5 +1,6 @@
 package org.github.raspopov.composes
 
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,28 +22,31 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults.topAppBarColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,6 +56,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -59,15 +64,19 @@ import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
@@ -108,40 +117,24 @@ fun ChatScreen(
     onBack: () -> Unit = {},
     initialSharedItems: List<SharedItem>? = null,
 ) {
-    val listState = remember(chat.userId) { LazyListState() }
+    val listState = rememberLazyListState()
     val settingsViewModel = koinViewModel<SettingsViewModel>()
-
     val chatScreenViewModel = koinViewModel<ChatScreenViewModel>()
 
     val messages by chatScreenViewModel.messages.collectAsState()
 
     // === SHARED ITEMS: отправка при первом входе ===
-    // Отправляем ровно один раз на этот экземпляр ChatScreen/чат.
-    var sharedSent by rememberSaveable(chat.userId) { mutableStateOf(false) }
+    var sharedSent by rememberSaveable(chat) { mutableStateOf(false) }
     LaunchedEffect(chat.userId) {
         if (!sharedSent && !initialSharedItems.isNullOrEmpty()) {
             sharedSent = true
-            chatScreenViewModel.sendSharedItems(initialSharedItems) {
-                // После отправки — подтягиваем сообщения и скроллим вниз
-                // (scrollFollowing объявлен ниже, поэтому просто вызываем reload)
-            }
+            chatScreenViewModel.sendSharedItems(initialSharedItems) { }
         }
     }
 
-    // Состояние для последнего прочитанного сообщения
-    //    var lastReadMessageId by remember { mutableStateOf<Uuid?>(null) }
-    var lastReadMessageId by rememberSaveable(chat.userId) { mutableStateOf<Uuid?>(null) }
-
-    // Лямбда для уведомления сервера
-//    val onMessageRead = remember(chatScreenViewModel) {
-//        { messageId: Uuid -> chatScreenViewModel.markMessageAsRead(messageId) }
-//    }
-
-    var scrolled by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
     var isFirstOpen by remember { mutableStateOf(true) }
-    var lastMessageCount by remember { mutableStateOf(0) }
     var isFollowing by remember { mutableStateOf(true) }
     var showFollowButton by remember { mutableStateOf(false) }
     var isReady by remember { mutableStateOf(false) }
@@ -151,26 +144,14 @@ fun ChatScreen(
     }
 
     val loadingState by chatScreenViewModel.loadingState.collectAsState()
-
     val repliedMessageState by chatScreenViewModel.repliedMessage.collectAsState()
 
-    // Инициализация чата
+    // === Инициализация чата ===
     LaunchedEffect(Unit) {
         if (isFirstOpen) {
-            // Ищем первое непрочитанное сообщение (с конца списка)
-            // Так как список в reverseLayout, индекс считается от новых к старым
             val unreadIndex = messages.indexOfLast { !it.isRead && !settingsViewModel.isMy(it) }
-
-            val targetIndex = if (unreadIndex != -1) {
-                // unreadIndex - это индекс в обычном списке (от старых к новым)
-                // В reverseLayout это будет: messages.size - 1 - unreadIndex
-                unreadIndex
-            } else {
-                0 // Иначе показываем самое новое сообщение (индекс 0)
-            }
-
+            val targetIndex = if (unreadIndex != -1) unreadIndex else 0
             listState.scrollToItem(targetIndex)
-            lastMessageCount = messages.size
             isFirstOpen = false
             isFollowing = true
             showFollowButton = false
@@ -178,16 +159,16 @@ fun ChatScreen(
             isReady = true
         }
     }
+
     val triggerMessages by chatScreenViewModel.triggerMessages.collectAsState()
     var isLoadingTriggered by remember { mutableStateOf(false) }
-    // Отслеживание скролла для определения центра
-    // Отслеживаем видимые сообщения и проверяем триггеры
+
+    // === Загрузка вокруг центра / триггеры (без изменений) ===
     LaunchedEffect(listState, messages) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo }
             .debounce(100.milliseconds)
             .collect { visibleItems ->
                 if (isReady && visibleItems.isNotEmpty() && messages.isNotEmpty()) {
-                    // Если сообщение в списке триггеров - запускаем загрузку
                     val triggerItem =
                         visibleItems.find { itemInfo -> itemInfo.key is Uuid && itemInfo.key in triggerMessages }
                     if (triggerItem != null) {
@@ -195,36 +176,24 @@ fun ChatScreen(
                             return@collect
                     }
                     val totalMessages = messages.size
-
-                    // Получаем индексы первого и последнего видимого элемента
                     val firstVisibleIndex = visibleItems.firstOrNull()?.index ?: return@collect
                     val lastVisibleIndex = visibleItems.lastOrNull()?.index ?: return@collect
-
-                    // Определяем, достигли ли мы верха или низа
                     val isAtTop = firstVisibleIndex <= 0
                     val isAtBottom = lastVisibleIndex >= totalMessages - 1
 
-                    // Определяем направление скролла
                     val currentDirection = when {
                         isAtTop -> ScrollDirection.TOP
                         isAtBottom -> ScrollDirection.BOTTOM
                         else -> null
                     }
-
-                    // Сбрасываем флаг, если мы отошли от края
                     if (currentDirection == null && isLoadingTriggered) {
                         isLoadingTriggered = false
                     }
-
-                    // Проверяем, нужно ли загрузить
                     val shouldLoad = when {
-                        // Достигли верха и есть старые сообщения
                         isAtTop && !isLoadingTriggered -> true
-                        // Достигли низа и есть новые сообщения
                         isAtBottom && !isLoadingTriggered -> true
                         else -> false
                     }
-
                     if (shouldLoad) {
                         val itemInfo = visibleItems[(lastVisibleIndex - firstVisibleIndex) / 2]
                         if (itemInfo.key is Uuid) {
@@ -235,6 +204,7 @@ fun ChatScreen(
                 }
             }
     }
+
     LaunchedEffect(listState, messages) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo }
             .debounce(100.milliseconds)
@@ -249,24 +219,16 @@ fun ChatScreen(
             }
     }
 
-    // Отслеживание прокрутки для reverseLayout = true
+    // === Отслеживание прокрутки (без изменений) ===
     LaunchedEffect(listState) {
         var previousFirstVisible = 0
-
         snapshotFlow {
             listState.firstVisibleItemIndex to listState.layoutInfo.totalItemsCount
         }.collect { (firstVisible, totalItems) ->
             if (isFirstOpen || totalItems <= 3 || !isReady) return@collect
-
-            // Проверяем, что это прокрутка пользователя
             val isScrolling = previousFirstVisible != firstVisible
             previousFirstVisible = firstVisible
-
             if (isScrolling && isFollowing) {
-                // При reverseLayout = true:
-                // Индекс 0 = самое новое сообщение (внизу)
-                // Чем больше индекс, тем старше сообщение
-                // Пользователь прокрутил вверх, если firstVisible > 2 (не видно 3 самых новых)
                 if (firstVisible > 2) {
                     isFollowing = false
                     showFollowButton = true
@@ -274,68 +236,102 @@ fun ChatScreen(
             }
         }
     }
-    var debounceJob by remember { mutableStateOf<Job?>(null) }
 
-// Отслеживаем только конечное состояние после анимации
-    val oldestVisibleItem = remember {
-        derivedStateOf {
-            val visibleItems = listState.layoutInfo.visibleItemsInfo
-            if (visibleItems.isNotEmpty() && messages.isNotEmpty() && isReady) {
-                visibleItems.minByOrNull { it.index }
-            } else null
-        }
-    }
+    // === Hold-to-open-popup ===
+    // reverseLayout = true => визуальный низ (последние сообщения) = firstVisibleItemIndex == 0
 
-    LaunchedEffect(oldestVisibleItem.value) {
-        val itemInfo = oldestVisibleItem.value ?: return@LaunchedEffect
+    var holdProgress by remember { mutableFloatStateOf(0f) }
+    var showHoldPopup by remember { mutableStateOf(false) }
+    var holdCompletedInGesture by remember { mutableStateOf(false) }
+    val holdDurationMs = 2000L
+    var isPointerDown by remember { mutableStateOf(false) }
+    var isInOverscroll by remember { mutableStateOf(false) }
+    // nestedScroll: ловим overscroll.
+    // reverseLayout = true, поэтому:
+    //   available.y < 0  — палец тянет ВВЕРХ => скролл к index 0 => "дальше вниз" за край
+    //   available.y > 0  — палец тянет ВНИЗ  => скролл к старым сообщениям (отмена)
+    val nestedScrollConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
 
-        val message = messages.firstOrNull { it.internalId == itemInfo.key }
-
-        if (message != null &&
-            !settingsViewModel.isMy(message) &&
-            !message.isRead
-        ) {
-
-            // Отменяем предыдущий дебаунс
-            debounceJob?.cancel()
-
-            // Создаем новый с задержкой
-            debounceJob = coroutineScope.launch {
-                delay(500)
-                // Дополнительная проверка, что сообщение все еще не прочитано
-                val currentMessage = messages.firstOrNull { it.internalId == message.internalId }
-                if (currentMessage != null && !currentMessage.isRead) {
-                    lastReadMessageId = message.internalId
-//                    onMessageRead(message.internalId)
+                if (available.y < -0.5f) {
+                    isInOverscroll = true
+                    return Offset(0f, available.y)
                 }
+                // Палец ушёл из overscroll (пошёл вниз или список сдвинулся)
+                isInOverscroll = false
+                return Offset.Zero
             }
         }
     }
-
-    val hasNewMessages by chatScreenViewModel.newMessages.collectAsState()
-
+    LaunchedEffect(isPointerDown, isInOverscroll, holdCompletedInGesture) {
+        // Условие удержания: палец на экране И в overscroll-зоне И ещё не сработало
+        if (isPointerDown && isInOverscroll && !holdCompletedInGesture) {
+            holdProgress = 0f
+            val steps = 40
+            val stepDelay = holdDurationMs / steps
+            for (i in 1..steps) {
+                delay(stepDelay)
+                // Проверяем, что условия всё ещё выполнены
+                if (!isPointerDown || !isInOverscroll) {
+                    holdProgress = 0f
+                    return@LaunchedEffect
+                }
+                holdProgress = i / steps.toFloat()
+            }
+            holdProgress = 0f
+            holdCompletedInGesture = true
+            showHoldPopup = true
+        } else {
+            // Условия не выполнены — сбрасываем прогресс
+            holdProgress = 0f
+        }
+    }
     // Полноэкранный просмотр медиа
     var fullscreenImage by remember { mutableStateOf<Message?>(null) }
     var fullscreenVideo by remember { mutableStateOf<Message?>(null) }
-    // Полноэкранный просмотр цитируемого сообщения (полный текст/медиа)
     var fullscreenReply by remember { mutableStateOf<Message?>(null) }
 
     Surface() {
         Box(
-            modifier = Modifier.fillMaxSize()
-                .imePadding()  // ← Автоматически подстраивается под клавиатуру
+            modifier = Modifier.fillMaxSize().imePadding()
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize()
-            ) {
-                TopPanel(chat, modifier) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                TopPanel(chat, modifier, loadingState) {
                     chatScreenViewModel.closeChat()
                     onBack()
                 }
-
                 LazyColumn(
                     state = listState,
-                    modifier = modifier.weight(1f).fillMaxSize(),
+                    modifier = modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .nestedScroll(nestedScrollConnection)
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    when (event.type) {
+                                        PointerEventType.Press -> {
+                                            isPointerDown = true
+                                        }
+
+                                        PointerEventType.Release -> {
+                                            isPointerDown = false
+                                            holdProgress = 0f
+                                            holdCompletedInGesture = false
+                                        }
+
+                                        else -> Unit
+                                    }
+                                }
+                            }
+                        },
                     reverseLayout = true,
                     verticalArrangement = Arrangement.Top
                 ) {
@@ -359,19 +355,6 @@ fun ChatScreen(
                         )
                     }
 
-                    // Индикатор загрузки новых сообщений
-                    if (loadingState.isLoadingAround) {
-                        item {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator()
-                            }
-                        }
-                    }
                 }
 
                 // Превью ответа над полем ввода
@@ -422,6 +405,7 @@ fun ChatScreen(
                     modifier = modifier
                 )
             }
+
             if (showFollowButton)
                 FloatingActionButton(
                     onClick = {
@@ -445,7 +429,7 @@ fun ChatScreen(
                         .align(Alignment.BottomEnd)
                         .padding(
                             top = 0.dp,
-                            bottom = 96.dp,
+                            bottom = 112.dp,
                             start = 16.dp,
                             end = 16.dp,
                         )
@@ -490,6 +474,37 @@ fun ChatScreen(
                     message = msg,
                     onDismiss = { fullscreenReply = null },
                     loadPayload = loadPayload
+                )
+            }
+
+            if (holdProgress > 0f) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 120.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    LinearProgressIndicator(
+                        progress = { holdProgress },
+                        modifier = Modifier.width(200.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Удерживайте… ${(holdProgress * 100).toInt()}%",
+                        color = DarkColorScheme.onSurface,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            if (showHoldPopup) {
+                AlertDialog(
+                    onDismissRequest = { showHoldPopup = false },
+                    title = { Text("Удержание сработало") },
+                    text = { Text("Вы удерживали список внизу 2 секунды.") },
+                    confirmButton = {
+                        TextButton(onClick = { showHoldPopup = false }) { Text("OK") }
+                    }
                 )
             }
         }
@@ -548,12 +563,31 @@ fun ReplyPreview(
 }
 
 @Composable
-fun TopPanel(chat: Chat, modifier: Modifier = Modifier, onBack: () -> Unit = {}) {
+fun TopPanel(
+    chat: Chat,
+    modifier: Modifier = Modifier,
+    loadingState: ChatScreenViewModel.LoadingState,
+    onBack: () -> Unit = {}
+) {
     CenterAlignedTopAppBar(
         title = {
-            Text(
-                text = chat.name, style = MaterialTheme.typography.titleLarge
-            )
+            Row {
+                Text(
+                    text = chat.name, style = MaterialTheme.typography.titleLarge
+                )
+                // Индикатор загрузки — оверлей, не item
+                if (loadingState.isLoadingAround) {
+//                Box(
+//                    modifier = Modifier
+//                        .fillMaxSize()
+//                        .align(Alignment.BottomCenter)
+//                        .padding(16.dp),
+//                    contentAlignment = Alignment.Center
+//                ) {
+                    CircularProgressIndicator()
+//                }
+                }
+            }
         }, navigationIcon = {
             IconButton(onClick = onBack) {
                 Icon(
@@ -562,12 +596,6 @@ fun TopPanel(chat: Chat, modifier: Modifier = Modifier, onBack: () -> Unit = {})
             }
         }, colors = topAppBarColors(DarkColorScheme.surface), modifier = modifier
     )
-}
-
-@Composable
-@Preview(showBackground = true)
-fun TopPanelPreview() {
-    TopPanel(Chat(Uuid.random(), "Name"))
 }
 
 @Composable
